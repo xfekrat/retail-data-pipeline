@@ -1,6 +1,12 @@
 # Query performance
 
-Measured with `EXPLAIN (ANALYZE, BUFFERS)` on PostgreSQL 16 in Docker, on `mart.fact_sales` (1,038,817 rows). Single local runs, so treat times as indicative; buffer counts are the more stable comparison.
+Measured with `EXPLAIN (ANALYZE, BUFFERS)` on PostgreSQL 16 in Docker, on `mart.fact_sales` (1,038,803 rows). Single local runs, so times vary between runs; buffer counts are the stable comparison.
+
+Reproduce with:
+
+```bash
+docker compose exec -T db psql -U retail -d retail < sql/benchmark.sql
+```
 
 ## 1. Sales history of one customer
 
@@ -15,10 +21,10 @@ Index: `(customer_id, invoiced_at)`
 
 | | Plan | Buffers | Time |
 |---|---|---|---|
-| Before | Parallel sequential scan, sort | 16,658 | 62.0 ms |
-| After | Bitmap index scan, sort | 12 | 1.0 ms |
+| Before | Parallel sequential scan, sort | 16,688 | 45 ms |
+| After | Bitmap index scan, sort | 13 | 1 to 9 ms |
 
-## 2. Top products in one week
+## 2. Top stock codes in one week
 
 ```sql
 SELECT stock_code, sum(amount_gbp)
@@ -33,10 +39,10 @@ Index: `(date) INCLUDE (stock_code, amount_gbp)`. The included columns allow an 
 
 | | Plan | Buffers | Time |
 |---|---|---|---|
-| Before | Parallel sequential scan, hash aggregate | 16,576 | 59.5 ms |
-| After | Index-only scan, hash aggregate | 77 | 8.0 ms |
+| Before | Parallel sequential scan, hash aggregate | 16,576 | 54 ms |
+| After | Index-only scan, hash aggregate | 77 | 7 to 8 ms |
 
-The "after" plan was taken following `VACUUM`, which an index-only scan needs to skip the table.
+The "after" plan was taken following `VACUUM`, which an index-only scan needs to skip the table. A fresh build runs only `ANALYZE` and relies on autovacuum for that.
 
 ## Trade-off
 

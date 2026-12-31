@@ -1,93 +1,104 @@
 # retail-data-pipeline
 
-Loads the public [UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)
-transactions into PostgreSQL, cleans them and models them as a star schema.
+[![tests](https://github.com/xfekrat/retail-data-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/xfekrat/retail-data-pipeline/actions/workflows/ci.yml)
+
+Migrates one million raw retail transactions ([UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)) into a PostgreSQL star schema, with every row accounted for.
+
+**Highlights**
+
+- **1,067,371 raw rows = 1,038,803 sales + 28,568 rejected**, each rejection with a reason.
+- **22,523 double-counted lines** found: the two source sheets overlap in December 2010.
+- **Charges separated from products:** postage, marketplace fees, manual adjustments and gift vouchers are not counted as product sales.
+- **Checks that are tested to fail:** tests damage the data on purpose and expect the reconciliation to catch it.
+- **Query tuning:** 16,688 → 13 buffers for a customer lookup ([details](docs/performance.md)).
+
+Stack: PostgreSQL 16, SQL, Python 3.12, pytest, Docker Compose, GitHub Actions.
 
 ## Flow
 
 ```mermaid
 flowchart LR
-    A[UCI Online Retail II] --> B[(raw)]
-    C[Frankfurter API] --> E[(raw.exchange_rate)]
+    A[UCI Online Retail II] -->|SHA-256 and control totals| B[(raw)]
     B --> D{staging rules}
     D --> S[(staging.sales)]
     D --> R[(staging.rejected)]
+    C[Frankfurter API] --> E[(raw.exchange_rate)]
     S --> M[(mart star schema)]
     E --> M
+    M --> Q[analysis queries]
 ```
-
-Query tuning results: [docs/performance.md](docs/performance.md).
 
 ## Run
 
 ```bash
+# download, load, clean, model
 docker compose up --build
+
+# run an analysis
+docker compose exec -T db psql -U retail -d retail < sql/analysis/01_monthly_revenue.sql
+
+# tests
+docker compose run --build --rm loader pytest -q
 ```
 
-The first run downloads the dataset into `data/`. The loader exits when done; the database keeps running.
+The first run downloads the dataset and the exchange rates into `data/`.
 
-```bash
-docker compose exec db psql -U retail -d retail -c "select count(*) from raw.online_retail"
-```
+## What the data says
 
-## Test
+Product sales only.
 
-```bash
-docker compose run --rm loader pytest -q
-```
+| Question | Finding | SQL |
+|---|---|---|
+| How does revenue move? | Strongly seasonal: November is the peak in both years (£1.40M in 2010, £1.43M in 2011). | [monthly revenue](sql/analysis/01_monthly_revenue.sql): `lag`, running total |
+| Who matters most? | 663 customers (11% of known buyers) bring 55% of their revenue. Another 1,074 who used to order often are at risk (14%). | [segments](sql/analysis/02_customer_segments.sql): RFM with `cume_dist`, `FILTER` |
+| Do new customers return? | 16% to 26% of each 2010 cohort (January to November) buys again the next month. | [retention](sql/analysis/03_cohort_retention.sql): cohorts with window functions |
 
-## Design
+## Data quality rules
 
-- `raw` stores every value as text, uncleaned, with its source sheet and row number.
-- Loading replaces the table in one transaction: re-running does not duplicate rows, and a failed run keeps the previous data.
-- A changed sheet header stops the load.
+| Case | Handling | Rows |
+|---|---|---|
+| Missing customer ID | kept, `customer_id = 0` (unknown) | |
+| Cancellation (`C` invoice) | kept as a negative sale | |
+| Line present in both sheets | counted once | 22,523 |
+| Price of zero or less | rejected | 6,021 |
+| Test record (`TEST...` code) | rejected | 17 |
+| Accounting adjustment (`A` invoice) | rejected | 6 |
+| Quantity sign contradicts the invoice type | rejected | 1 |
+| Required value missing, or not a valid number or date | rejected | 0 in this file |
+| Repeated line inside one sheet | kept: the data cannot show it is an error | |
 
-## Staging rules
+## How it is verified
 
-| Case | Handling |
+| Step | Rolls back unless |
 |---|---|
-| Missing customer ID | kept, `customer_id = 0` (unknown) |
-| Cancellation (`C` invoice) | kept as a negative sale |
-| Line present in both sheets (December 2010 overlap) | counted once |
-| Accounting adjustment (`A` invoice) | rejected |
-| Price of zero or less | rejected |
-| Quantity sign contradicts the invoice type | rejected |
-| Repeated line inside one sheet | kept: the data cannot show it is an error |
+| Load | row count and quantity total per sheet match the published file |
+| Staging | every raw row is in exactly one of `sales` or `rejected`, kept values equal the raw values, and every overlap rejection has a twin |
+| Mart | each fact row equals its staging row, and each USD amount matches a fresh rate lookup |
 
-Every raw row ends up in `staging.sales` or `staging.rejected`. The transform rolls back unless row counts and amounts reconcile.
+The loader also checks the file's SHA-256 before reading it. A new load drops `staging` and `mart` first, so a failure later in the run never leaves old results next to new data.
 
-## Reconciliation result
-
-| | Rows |
-|---|---|
-| Raw | 1,067,371 |
-| Sales | 1,038,817 |
-| Rejected: overlap between sheets | 22,523 |
-| Rejected: non-positive price | 6,024 |
-| Rejected: accounting adjustment | 6 |
-| Rejected: quantity sign mismatch | 1 |
-
-## Mart
+## Model
 
 `fact_sales` (one row per sales line, GBP and USD) with `dim_date`, `dim_customer` and `dim_product`.
 
-- Exchange rates are ECB reference rates from the [Frankfurter API](https://frankfurter.dev), cached in `data/`. A day without a rate uses the latest one from the previous 5 days.
+| `dim_product.line_type` | Rows | Net GBP |
+|---|---|---|
+| product | 1,033,062 | 18,981,261.52 |
+| shipping | 3,771 | 433,410.51 |
+| gift_voucher | 78 | 1,686.61 |
+| adjustment | 1,740 | -94,623.33 |
+| fee | 152 | -264,936.18 |
+
+- Exchange rates are ECB reference rates from the [Frankfurter API](https://frankfurter.dev). A day without a rate uses the latest one from the previous 5 days.
 - Product codes that differ only in case or spaces are one product, named by its most frequent description.
 - A customer with several countries keeps the latest; each fact row keeps the country of that sale.
-- The build rolls back unless row count and GBP amount match staging and every row has a USD amount.
 
-| Year | Sales rows | GBP | USD |
-|---|---|---|---|
-| 2009 (December) | 44,972 | 799,847.11 | 1,309,675.51 |
-| 2010 | 496,661 | 9,247,284.54 | 14,354,980.21 |
-| 2011 (to 9 December) | 497,184 | 9,009,870.97 | 14,416,877.26 |
+## Limitations
 
-## Raw layer (1,067,371 rows)
-
-| Finding | Rows |
-|---|---|
-| Missing customer ID | 243,007 |
-| Invoice number starting with `C` (cancellation) | 19,494 |
+- Every run rebuilds all layers; there is no incremental load.
+- USD amounts use daily reference rates, not the rates the business was actually charged.
+- A date with a valid shape but an impossible value (month 13) stops the run instead of being rejected.
+- The data ends on 9 December 2011, so that month is partial.
 
 ## Data
 

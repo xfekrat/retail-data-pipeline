@@ -22,6 +22,15 @@ WITH numbered AS (
 SELECT *,
        CASE
            WHEN source_sheet > first_sheet THEN 'overlap_between_sheets'
+           WHEN nullif(btrim(invoice), '') IS NULL
+             OR nullif(btrim(stock_code), '') IS NULL
+             OR quantity IS NULL OR price IS NULL OR invoice_date IS NULL THEN 'missing_value'
+           -- CASE stops at the first match, so later casts only see valid text.
+           WHEN quantity !~ '^-?\d{1,9}$'
+             OR price !~ '^-?\d{1,8}(\.\d+)?$'
+             OR invoice_date !~ '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$'
+             OR customer_id !~ '^\d{1,9}(\.0)?$' THEN 'unparseable_value'
+           WHEN upper(btrim(stock_code)) LIKE 'TEST%' THEN 'test_record'
            WHEN invoice LIKE 'A%' THEN 'accounting_adjustment'
            WHEN price::numeric <= 0 THEN 'non_positive_price'
            WHEN (invoice LIKE 'C%' AND quantity::integer >= 0)
@@ -45,7 +54,13 @@ SELECT source_sheet,
 FROM classified
 WHERE reason IS NULL;
 
-ALTER TABLE staging.sales ADD PRIMARY KEY (source_sheet, source_row);
+ALTER TABLE staging.sales
+    ADD PRIMARY KEY (source_sheet, source_row),
+    ALTER COLUMN invoice SET NOT NULL,
+    ALTER COLUMN stock_code SET NOT NULL,
+    ALTER COLUMN quantity SET NOT NULL,
+    ALTER COLUMN invoiced_at SET NOT NULL,
+    ALTER COLUMN unit_price SET NOT NULL;
 
 CREATE TABLE staging.rejected AS
 SELECT source_sheet, source_row, reason

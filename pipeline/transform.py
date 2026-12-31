@@ -4,30 +4,70 @@ from pathlib import Path
 
 import psycopg
 
-# Every raw row must be in exactly one of the two staging tables,
-# and their amounts must add up to the raw amount.
-RECONCILE = """
+# Each query counts violations; all must return zero.
+CHECKS = {
+    "raw rows not in exactly one staging table": """
+        SELECT count(*) FROM raw.online_retail r
+        LEFT JOIN staging.sales s USING (source_sheet, source_row)
+        LEFT JOIN staging.rejected j USING (source_sheet, source_row)
+        WHERE (s.source_row IS NULL) = (j.source_row IS NULL)""",
+    "staging rows without a raw row": """
+        SELECT count(*) FROM (
+            SELECT source_sheet, source_row FROM staging.sales
+            UNION ALL SELECT source_sheet, source_row FROM staging.rejected) t
+        LEFT JOIN raw.online_retail r USING (source_sheet, source_row)
+        WHERE r.source_row IS NULL""",
+    "sales values that differ from raw": """
+        SELECT count(*) FROM staging.sales s
+        JOIN raw.online_retail r USING (source_sheet, source_row)
+        WHERE (s.invoice, s.stock_code, s.description, s.country) IS DISTINCT FROM
+              (r.invoice, r.stock_code, r.description, r.country)
+           OR s.quantity <> r.quantity::integer
+           OR s.unit_price <> r.price::numeric(12, 3)
+           OR s.amount <> r.quantity::integer * r.price::numeric(12, 3)
+           OR s.invoiced_at <> r.invoice_date::timestamp
+           OR s.customer_id <> coalesce(r.customer_id::numeric::integer, 0)""",
+    "overlap rejections without a matching kept or rejected twin": """
+        WITH lines AS (
+            SELECT j.reason IS NOT DISTINCT FROM 'overlap_between_sheets' AS overlap,
+                   r.invoice, r.stock_code, r.description, r.quantity,
+                   r.invoice_date, r.price, r.customer_id, r.country
+            FROM raw.online_retail r
+            LEFT JOIN staging.rejected j USING (source_sheet, source_row)
+        ), unmatched AS (
+            SELECT invoice, stock_code, description, quantity,
+                   invoice_date, price, customer_id, country FROM lines WHERE overlap
+            EXCEPT ALL
+            SELECT invoice, stock_code, description, quantity,
+                   invoice_date, price, customer_id, country FROM lines WHERE NOT overlap
+        )
+        SELECT count(*) FROM unmatched""",
+}
+
+COUNTS = """
 SELECT (SELECT count(*) FROM raw.online_retail),
        (SELECT count(*) FROM staging.sales),
-       (SELECT count(*) FROM staging.rejected),
-       (SELECT coalesce(sum(quantity::integer * price::numeric(12, 3)), 0)
-          FROM raw.online_retail),
-       (SELECT coalesce(sum(amount), 0) FROM staging.sales)
-     + (SELECT coalesce(sum(r.quantity::integer * r.price::numeric(12, 3)), 0)
-          FROM raw.online_retail r
-          JOIN staging.rejected USING (source_sheet, source_row))
+       (SELECT count(*) FROM staging.rejected)
 """
 
 
+def problems(conn: psycopg.Connection) -> list[str]:
+    found = []
+    for name, query in CHECKS.items():
+        violations = conn.execute(query).fetchone()[0]
+        if violations:
+            found.append(f"{name}: {violations}")
+    return found
+
+
 def transform(conn: psycopg.Connection) -> dict[str, int]:
-    """Rebuild staging in one transaction; roll back if it does not reconcile."""
+    """Rebuild staging in one transaction; roll back if a check fails."""
     with conn.transaction():
         conn.execute(Path("sql/002_staging.sql").read_text())
-        raw, sales, rejected, raw_amount, staged_amount = conn.execute(RECONCILE).fetchone()
-        if raw != sales + rejected or raw_amount != staged_amount:
-            raise RuntimeError(
-                f"Reconciliation failed: rows {raw} != {sales} + {rejected}, "
-                f"amount {raw_amount} vs {staged_amount}")
+        found = problems(conn)
+        if found:
+            raise RuntimeError("Reconciliation failed: " + "; ".join(found))
+        raw, sales, rejected = conn.execute(COUNTS).fetchone()
     conn.commit()
     return {"raw": raw, "sales": sales, "rejected": rejected}
 

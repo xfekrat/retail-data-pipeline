@@ -32,10 +32,18 @@ ALTER TABLE mart.dim_customer ADD PRIMARY KEY (customer_id);
 -- Codes that differ only in case or spaces are one product,
 -- named by its most frequent description.
 CREATE TABLE mart.dim_product AS
-SELECT upper(btrim(stock_code))                  AS stock_code,
-       mode() WITHIN GROUP (ORDER BY description) AS description
-FROM staging.sales
-GROUP BY 1;
+SELECT code AS stock_code,
+       mode() WITHIN GROUP (ORDER BY description) AS description,
+       -- An explicit list: some codes without digits are real products.
+       CASE
+           WHEN code IN ('POST', 'DOT', 'C2') THEN 'shipping'
+           WHEN code IN ('AMAZONFEE', 'BANK CHARGES', 'CRUK') THEN 'fee'
+           WHEN code IN ('M', 'D', 'S', 'ADJUST', 'ADJUST2') THEN 'adjustment'
+           WHEN code LIKE 'GIFT\_%' THEN 'gift_voucher'
+           ELSE 'product'
+       END AS line_type
+FROM (SELECT upper(btrim(stock_code)) AS code, description FROM staging.sales) lines
+GROUP BY code;
 ALTER TABLE mart.dim_product ADD PRIMARY KEY (stock_code);
 
 CREATE TABLE mart.fact_sales AS
