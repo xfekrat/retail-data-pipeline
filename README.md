@@ -1,7 +1,7 @@
 # retail-data-pipeline
 
 Loads the public [UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)
-transactions into PostgreSQL cleans them and models them as a star schema.
+transactions into PostgreSQL, cleans them and models them as a star schema.
 
 ## Flow
 
@@ -36,7 +36,7 @@ docker compose exec db psql -U retail -d retail -c "select count(*) from raw.onl
 docker compose run --rm loader pytest -q
 ```
 
-## Design so far
+## Design
 
 - `raw` stores every value as text, uncleaned, with its source sheet and row number.
 - Loading replaces the table in one transaction: re-running does not duplicate rows, and a failed run keeps the previous data.
