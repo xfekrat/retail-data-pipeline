@@ -90,3 +90,10 @@ def test_mart_check_detects_damage(conn, damage):
     build(conn, row(2), row(3, customer=None))
     conn.execute(damage)
     assert mart.problems(conn)
+
+
+def test_impossible_dates_are_rejected_instead_of_stopping_the_run(conn):
+    stage(conn, row(2), row(3, when="2010-13-03 08:00:00"), row(4, when="2011-02-30 08:00:00"),
+          row(5, when="2010-12-03 25:00:00"))
+    assert conn.execute("SELECT source_row, reason FROM staging.rejected ORDER BY 1").fetchall() == [
+        (3, "unparseable_value"), (4, "unparseable_value"), (5, "unparseable_value")]

@@ -29,7 +29,9 @@ SELECT *,
            WHEN quantity !~ '^-?\d{1,9}$'
              OR price !~ '^-?\d{1,8}(\.\d+)?$'
              OR invoice_date !~ '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$'
-             OR customer_id !~ '^\d{1,9}(\.0)?$' THEN 'unparseable_value'
+             OR customer_id !~ '^\d{1,9}(\.0)?$'
+             -- Right shape, impossible value (month 13): reject the row, not the run.
+             OR NOT pg_input_is_valid(invoice_date, 'timestamp') THEN 'unparseable_value'
            WHEN upper(btrim(stock_code)) LIKE 'TEST%' THEN 'test_record'
            WHEN invoice LIKE 'A%' THEN 'accounting_adjustment'
            WHEN price::numeric <= 0 THEN 'non_positive_price'

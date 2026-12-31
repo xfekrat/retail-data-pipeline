@@ -97,7 +97,6 @@ The loader also checks the file's SHA-256 before reading it. A new load drops `s
 
 - Every run rebuilds all layers; there is no incremental load.
 - USD amounts use daily reference rates, not the rates the business was actually charged.
-- A date with a valid shape but an impossible value (month 13) stops the run instead of being rejected.
 - The data ends on 9 December 2011, so that month is partial.
 
 ## Data
