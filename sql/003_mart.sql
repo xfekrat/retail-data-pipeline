@@ -60,3 +60,9 @@ ALTER TABLE mart.fact_sales
     ADD FOREIGN KEY (date) REFERENCES mart.dim_date,
     ADD FOREIGN KEY (customer_id) REFERENCES mart.dim_customer,
     ADD FOREIGN KEY (stock_code) REFERENCES mart.dim_product;
+
+-- Lookups by customer and by date range; see docs/performance.md.
+CREATE INDEX ON mart.fact_sales (customer_id, invoiced_at);
+CREATE INDEX ON mart.fact_sales (date) INCLUDE (stock_code, amount_gbp);
+
+ANALYZE mart.fact_sales;

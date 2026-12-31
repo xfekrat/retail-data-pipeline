@@ -1,7 +1,22 @@
 # retail-data-pipeline
 
 Loads the public [UCI Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)
-transactions into PostgreSQL cleans them and models them as a star schema. Work in progress: CI and performance notes are next.
+transactions into PostgreSQL cleans them and models them as a star schema.
+
+## Flow
+
+```mermaid
+flowchart LR
+    A[UCI Online Retail II] --> B[(raw)]
+    C[Frankfurter API] --> E[(raw.exchange_rate)]
+    B --> D{staging rules}
+    D --> S[(staging.sales)]
+    D --> R[(staging.rejected)]
+    S --> M[(mart star schema)]
+    E --> M
+```
+
+Query tuning results: [docs/performance.md](docs/performance.md).
 
 ## Run
 
